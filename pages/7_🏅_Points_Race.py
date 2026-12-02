@@ -142,41 +142,47 @@ def fetch_points_race_data():
     # Determine Current Season Year
     cur_year = int(global_vars.league_year)
 
-    # 5. Model Projections & Probability (Current & Previous Week for Current Year)
-    model_query = f"""
-        SELECT 
-            curr.franchise_id,
-            curr.top_pts as top_pts_prob,
-            curr.proj_wins,
-            prev.top_pts as prev_top_pts_prob
-        FROM `mfl-374514.dbt_production.fct_reg_season_model` curr
-        LEFT JOIN `mfl-374514.dbt_production.fct_reg_season_model` prev
-          ON curr.franchise_id = prev.franchise_id 
-          AND prev.year = curr.year
-          AND prev.after_week = {last_wk}
-        WHERE curr.year = {cur_year} AND curr.after_week = {recent_wk}
-    """
-    model = functions.bq_query(model_query)
-    model_df = pd.DataFrame(model)
-
-    # 6. Historical Simulation Weeks (for trends - only up to current completed week for Current Year)
+    # 5. Historical & Latest Simulation Weeks (up to current completed week for Current Year)
     hist_model_query = f"""
         SELECT 
-            m.after_week,
+            CAST(m.after_week AS INT64) as after_week,
             m.franchise_id,
-            m.top_pts as top_pts_prob,
-            m.proj_wins
+            CAST(m.top_pts AS FLOAT64) as top_pts_prob,
+            CAST(m.proj_wins AS FLOAT64) as proj_wins
         FROM `mfl-374514.dbt_production.fct_reg_season_model` m
         WHERE m.year = {cur_year} AND m.after_week <= {recent_wk}
-        ORDER BY m.after_week, m.top_pts DESC
+        ORDER BY after_week, top_pts_prob DESC
     """
     hist_model = functions.bq_query(hist_model_query)
     hist_model_df = pd.DataFrame(hist_model)
 
-    return recent_wk, last_wk, franchises_df, standings_df, results_df, model_df, hist_model_df
+    # Derive current & previous simulation snapshots from the latest available model week
+    # (prevents zeroing out if dim_current_week rolls ahead of the weekly simulation or during playoffs)
+    if not hist_model_df.empty:
+        available_model_wks = sorted(hist_model_df["after_week"].dropna().astype(int).unique().tolist())
+        model_wk = available_model_wks[-1]
+        prev_candidates = [w for w in available_model_wks if w < model_wk]
+        prev_model_wk = prev_candidates[-1] if prev_candidates else None
+
+        model_df = hist_model_df[hist_model_df["after_week"] == model_wk][
+            ["franchise_id", "top_pts_prob", "proj_wins"]
+        ].copy()
+        if prev_model_wk is not None:
+            prev_df = hist_model_df[hist_model_df["after_week"] == prev_model_wk][
+                ["franchise_id", "top_pts_prob"]
+            ].rename(columns={"top_pts_prob": "prev_top_pts_prob"})
+            model_df = model_df.merge(prev_df, on="franchise_id", how="left")
+            model_df["prev_top_pts_prob"] = model_df["prev_top_pts_prob"].fillna(model_df["top_pts_prob"])
+        else:
+            model_df["prev_top_pts_prob"] = model_df["top_pts_prob"]
+    else:
+        model_wk = None
+        model_df = pd.DataFrame()
+
+    return recent_wk, last_wk, model_wk, franchises_df, standings_df, results_df, model_df, hist_model_df
 
 
-recent_wk, last_wk, franchises_df, standings_df, results_df, model_df, hist_model_df = fetch_points_race_data()
+recent_wk, last_wk, model_wk, franchises_df, standings_df, results_df, model_df, hist_model_df = fetch_points_race_data()
 
 # --- Data Processing & Joins ---
 # Merge Leaderboard DataFrame
@@ -194,7 +200,7 @@ leaderboard["points_for"] = pd.to_numeric(leaderboard["points_for"], errors="coe
 
 # Calculate PPG, Points Behind Leader, and Probability Delta
 max_pts = leaderboard["points_for"].max()
-leaderboard["ppg"] = leaderboard["points_for"] / recent_wk
+leaderboard["ppg"] = leaderboard["points_for"] / max(1, recent_wk)
 leaderboard["pts_back"] = max_pts - leaderboard["points_for"]
 leaderboard["top_pts_pct"] = leaderboard["top_pts_prob"] * 100
 leaderboard["prev_top_pts_pct"] = leaderboard["prev_top_pts_prob"] * 100
@@ -236,7 +242,7 @@ st.divider()
 
 # --- KPI Metric Ribbon ---
 leader_row = leaderboard.iloc[0]
-best_odds_row = leaderboard.sort_values(by="top_pts_pct", ascending=False).iloc[0]
+best_odds_row = leaderboard.sort_values(by=["top_pts_pct", "points_for"], ascending=[False, False]).iloc[0]
 
 # Single highest week score in league
 if not results_df.empty:
@@ -296,9 +302,12 @@ st.write("")
 
 # --- Section 1: Top 3 Points Title Contenders (Podium) ---
 st.subheader("🏁 Points Title Contenders Podium", divider="rainbow")
-st.write("Top 3 franchises with the highest simulated probability of winning the regular season Total Points title.")
+podium_desc = "Top 3 franchises with the highest simulated probability of winning the regular season Total Points title."
+if model_wk is not None and model_wk < min(recent_wk, 14):
+    podium_desc += f" *(Showing latest available simulation from Week {model_wk}; Week {recent_wk} run pending.)*"
+st.write(podium_desc)
 
-odds_sorted = leaderboard.sort_values(by="top_pts_pct", ascending=False).reset_index(drop=True)
+odds_sorted = leaderboard.sort_values(by=["top_pts_pct", "points_for"], ascending=[False, False]).reset_index(drop=True)
 top3 = odds_sorted.head(3)
 
 pod_col1, pod_col2, pod_col3 = st.columns(3)

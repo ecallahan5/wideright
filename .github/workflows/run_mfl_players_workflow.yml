@@ -2,7 +2,7 @@ name: Run dlt pipelines
 
 on:
   schedule:
-    - cron: '0 6 * * *'  # Run at 6 AM UTC every day
+    - cron: '23 6 * * *'  # Run at 6:23 AM UTC every day (off :00 to reduce GitHub Actions cron queue delays)
   workflow_dispatch:
 
 env:

@@ -138,7 +138,7 @@ st.divider()
 # --- Section 2: Franchise & Contract Management ---
 st.markdown("### 📋 Franchise &amp; Roster Management")
 
-r1, r2, r3 = st.columns(3, gap="medium")
+r1, r2 = st.columns(2, gap="medium")
 
 with r1:
     st.markdown("""
@@ -153,18 +153,6 @@ with r1:
     st.page_link("pages/2_🖊️_Active Roster Management.py", label="Open Roster Management ➔", icon="🖊️")
 
 with r2:
-    st.markdown("""
-    <div class="toc-card">
-        <span class="badge badge-green">CONTRACTS</span>
-        <div class="toc-title">🆓 Free Extensions</div>
-        <div class="toc-desc">
-            Identify expiring contracts eligible for penalty-free multi-year extensions, evaluate extension candidates, and check submission deadlines.
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
-    st.page_link("pages/4_🆓_Free Extensions.py", label="Open Free Extensions ➔", icon="🆓")
-
-with r3:
     st.markdown("""
     <div class="toc-card">
         <span class="badge badge-blue">ASSET CAPITAL</span>

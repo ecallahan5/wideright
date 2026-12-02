@@ -1120,12 +1120,54 @@ def save_matchups_to_bigquery(client, df_matchups, table_id="mfl-374514.external
     print(f"Successfully inserted {len(df_upload)} rows into {table_id} for year {year}, week {week}!")
 
 
-def simulate_and_save(num_runs=10000, target_week=None, target_year=None):
+def _week_already_simulated(client, year, week):
+    """Returns True if BigQuery already contains simulation rows for (year, after_week)."""
+    tables = ["mfl-374514.external.postseason_sims"]
+    if week <= 14:
+        tables.append("mfl-374514.external.reg_season_sims")
+    for table_id in tables:
+        try:
+            rows = bq_query(
+                client,
+                f"SELECT COUNT(*) AS cnt FROM `{table_id}` WHERE year = {int(year)} AND after_week = {int(week)}",
+            )
+            if not rows or int(rows[0].get("cnt", 0)) == 0:
+                return False
+        except NotFound:
+            return False
+    return True
+
+
+def simulate_and_save(num_runs=10000, target_week=None, target_year=None, skip_if_exists=False):
     """Main entrypoint to run regular-season + postseason simulation and save results to BigQuery."""
     start_time = time.time()
     print(f"[{datetime.datetime.now()}] Starting Wide Right Full Season & Playoff Odds Model ({num_runs:,} runs)...")
 
     client = get_bq_client()
+
+    if skip_if_exists:
+        if target_year is not None:
+            check_year = int(target_year)
+        else:
+            now = datetime.datetime.now()
+            check_year = now.year if now.month > 2 else now.year - 1
+
+        if target_week is not None:
+            check_week = int(target_week)
+        else:
+            wk_row = bq_query(
+                client,
+                "SELECT recent_completed_week FROM `mfl-374514.dbt_production.dim_current_week`",
+            )[0]
+            check_week = int(wk_row["recent_completed_week"])
+
+        if _week_already_simulated(client, check_year, check_week):
+            print(
+                f"Simulation results for Year {check_year}, after_week {check_week} already exist in BigQuery. "
+                "Skipping (--skip-if-exists)."
+            )
+            return None, None, None
+
     inputs = get_simulation_inputs(client, target_week=target_week, target_year=target_year)
     recent_completed_wk = inputs["recent_completed_wk"]
     current_wk = inputs["current_wk"]
@@ -1180,6 +1222,16 @@ if __name__ == "__main__":
     parser.add_argument("--runs", type=int, default=10000, help="Number of Monte Carlo simulations (default: 10000)")
     parser.add_argument("--week", type=int, default=None, help="Specific completed week to simulate (default: auto)")
     parser.add_argument("--year", type=int, default=None, help="Specific season/year to simulate (default: current league year)")
+    parser.add_argument(
+        "--skip-if-exists",
+        action="store_true",
+        help="Skip running if simulation rows for (year, recent_completed_week) already exist in BigQuery",
+    )
     args = parser.parse_args()
 
-    simulate_and_save(num_runs=args.runs, target_week=args.week, target_year=args.year)
+    simulate_and_save(
+        num_runs=args.runs,
+        target_week=args.week,
+        target_year=args.year,
+        skip_if_exists=args.skip_if_exists,
+    )

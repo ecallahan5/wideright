@@ -34,25 +34,35 @@ jobs:
       github.event.workflow_run.conclusion == 'success'
     outputs:
       should_run: ${{ steps.check.outputs.should_run }}
+      skip_if_exists: ${{ steps.check.outputs.skip_if_exists }}
     steps:
       - id: check
-        name: Check if Tuesday, Playoff Saturday, or Manual Run
+        name: Check if Tuesday/Wednesday Catch-Up (ET), Playoff Saturday, or Manual Run
         run: |
           if [ "${{ github.event_name }}" = "workflow_run" ]; then
-            # 1 = Monday, 2 = Tuesday, ..., 7 = Sunday (UTC)
-            DAY=$(date -u +%u)
-            if [ "$DAY" -ne 2 ]; then
-              echo "Today is UTC day $DAY (not Tuesday). Skipping weekly playoff simulation."
+            # 1 = Monday, 2 = Tuesday, 3 = Wednesday, ..., 7 = Sunday (US Eastern)
+            DAY=$(TZ="America/New_York" date +%u)
+            if [ "$DAY" -eq 2 ]; then
+              echo "Today is Tuesday (America/New_York). Upstream DLT pipeline succeeded. Proceeding with simulation."
+              echo "should_run=true" >> $GITHUB_OUTPUT
+              echo "skip_if_exists=false" >> $GITHUB_OUTPUT
+            elif [ "$DAY" -eq 3 ]; then
+              echo "Today is Wednesday (America/New_York). Checking for any missed Tuesday simulation (--skip-if-exists)."
+              echo "should_run=true" >> $GITHUB_OUTPUT
+              echo "skip_if_exists=true" >> $GITHUB_OUTPUT
+            else
+              echo "Today is America/New_York day $DAY (not Tuesday/Wednesday catch-up). Skipping weekly playoff simulation."
               echo "should_run=false" >> $GITHUB_OUTPUT
-              exit 0
+              echo "skip_if_exists=false" >> $GITHUB_OUTPUT
             fi
-            echo "Today is Tuesday. Upstream DLT pipeline succeeded. Proceeding with simulation."
+            exit 0
           elif [ "${{ github.event_name }}" = "schedule" ]; then
             echo "December Saturday playoff projection refresh triggered. Proceeding with simulation."
           else
             echo "Manual workflow_dispatch triggered. Proceeding with simulation."
           fi
           echo "should_run=true" >> $GITHUB_OUTPUT
+          echo "skip_if_exists=false" >> $GITHUB_OUTPUT
 
   run_simulation:
     name: Run Playoff Simulation
@@ -88,6 +98,7 @@ jobs:
           RUNS="${{ github.event.inputs.runs }}"
           WEEK="${{ github.event.inputs.week }}"
           YEAR="${{ github.event.inputs.year }}"
+          SKIP_IF_EXISTS="${{ needs.check_schedule.outputs.skip_if_exists }}"
           CMD="python scripts/simulate_playoffs.py"
           if [ -n "$RUNS" ]; then
             CMD="$CMD --runs $RUNS"
@@ -99,6 +110,9 @@ jobs:
           fi
           if [ -n "$YEAR" ]; then
             CMD="$CMD --year $YEAR"
+          fi
+          if [ "$SKIP_IF_EXISTS" = "true" ]; then
+            CMD="$CMD --skip-if-exists"
           fi
           echo "Executing: $CMD"
           $CMD
