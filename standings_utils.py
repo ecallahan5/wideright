@@ -113,18 +113,38 @@ def compute_clinch_status(
     w_rem,
 ):
     """
-    Computes exact mathematical clinch & elimination tags ([Z], [Y], [X], [E]) and
-    regular-season prize lock flags accounting for 28-game H2H + Top-6 League Median rules.
+    Computes exact mathematical clinch & elimination statuses for EVERY regular-season
+    outcome predicted by the Monte Carlo simulation, accounting for 28-game H2H + Top-6
+    League Median rules and exact league tiebreakers (Wins -> H2H -> PF -> Div Wins).
+
+    Outcomes covered (1-to-1 with simulate_playoffs.py):
+      - one_seed      : clinched_one_seed / can_win_one_seed
+      - bye           : clinched_bye / can_win_bye
+      - win_division  : clinched_div / can_win_div
+      - wild_card     : clinched_wc / can_win_wc
+      - make_playoffs : clinched_playoffs / eliminated_playoffs
+      - first_pick    : clinched_first_pick / can_get_first_pick
+      - top_pts       : clinched_points_title (alias is_points_title) / can_win_points_title
+                        (points are unbounded while games remain, so only clinched when w_rem == 0)
 
     Returns a dict keyed by franchise_id with:
-        tag: 'Z' | 'Y' | 'X' | 'E' | ''
+        tag: '*' | 'Z' | 'Y' | 'X' | '1P' | 'E' | ''
         label: str
+        clinched_one_seed: bool
         clinched_bye: bool
         clinched_div: bool
-        clinched_playoffs: bool
         clinched_wc: bool
+        clinched_playoffs: bool
+        clinched_first_pick: bool
+        clinched_points_title: bool
+        can_win_one_seed: bool
+        can_win_bye: bool
         can_win_div: bool
-        is_points_title: bool
+        can_win_wc: bool
+        eliminated_playoffs: bool
+        can_get_first_pick: bool
+        can_win_points_title: bool
+        is_points_title: bool  # alias for clinched_points_title
     """
     team_ids = sorted(team_ids)
     all_divs = sorted({div_map[t] for t in team_ids})
@@ -159,6 +179,7 @@ def compute_clinch_status(
         """Returns True if every team in subset_ids can simultaneously finish ahead of or tied with target_team's floor."""
         target_floor = wins_map[target_team]
         needs = {}
+        need_pos = []
         for j in subset_ids:
             max_j = wins_map[j] + 2 * w_rem
             if max_j < target_floor:
@@ -166,14 +187,34 @@ def compute_clinch_status(
             if len(subset_ids) == 1 and max_j == target_floor:
                 if past_h2h[target_team][j] > past_h2h[j][target_team] + rem_h2h[target_team][j]:
                     return False
-            needs[j] = max(0, target_floor - wins_map[j])
+            need_j = max(0, target_floor - wins_map[j])
+            needs[j] = need_j
+            if need_j > 0:
+                need_pos.append(j)
 
-        sub_list = list(subset_ids)
-        for r_len in range(1, len(sub_list) + 1):
-            for comb in combinations(sub_list, r_len):
+        # In a 12-team league, max_group_wins_possible(comb) >= len(comb) * w_rem always holds
+        # because internal_games <= floor(len(comb) / 2) * w_rem <= min(len(comb), 6) * w_rem.
+        if not need_pos or max(needs[x] for x in need_pos) <= w_rem:
+            return True
+
+        for r_len in range(1, len(need_pos) + 1):
+            for comb in combinations(need_pos, r_len):
                 if sum(needs[x] for x in comb) > max_group_wins_possible(comb):
                     return False
         return True
+
+    def div_guaranteed_above(div_teams, threshold_wins):
+        """Returns True if at least one team in div_teams is mathematically forced to finish strictly above threshold_wins."""
+        for t in div_teams:
+            if wins_map[t] > threshold_wins:
+                return True
+        for r_len in range(2, len(div_teams) + 1):
+            for comb in combinations(div_teams, r_len):
+                if all(threshold_wins >= wins_map[x] for x in comb):
+                    max_allowed = sum(threshold_wins - wins_map[x] for x in comb)
+                    if min_group_wins_guaranteed(comb) > max_allowed:
+                        return True
+        return False
 
     def resolve_final_tie_group(tied_teams):
         """Resolves a group of teams tied on final wins: H2H (sweep/round-robin %) -> Points For -> Division Wins."""
@@ -227,58 +268,85 @@ def compute_clinch_status(
             d_sorted = rank_final_teams(d_teams)
             div_winners.append(d_sorted[0])
         div_winners_sorted = rank_final_teams(div_winners)
+        one_seed_id = div_winners_sorted[0] if div_winners_sorted else None
         bye_ids = set(div_winners_sorted[:2])
         div_win_ids = set(div_winners_sorted)
         non_div = [t for t in team_ids if t not in div_win_ids]
         wc_sorted = rank_final_teams(non_div)
         wc_ids = set(wc_sorted[:3])
 
+        overall_ranked = rank_final_teams(team_ids)
+        first_pick_id = overall_ranked[-1] if overall_ranked else None
+
         max_pf = max((pf_map[t] for t in team_ids), default=0.0)
         pts_win_ids = {t for t in team_ids if abs(pf_map[t] - max_pf) < 1e-6 and max_pf > 0}
 
         for tid in team_ids:
+            is_one_seed = tid == one_seed_id
             is_bye = tid in bye_ids
             is_div = tid in div_win_ids
             is_wc = tid in wc_ids
+            is_playoffs = is_div or is_wc
+            is_first_pick = tid == first_pick_id
             is_pts = tid in pts_win_ids
-            if is_bye:
+            if is_one_seed:
+                tag, label = "*", "Clinched #1 Overall Seed"
+            elif is_bye:
                 tag, label = "Z", "Clinched First-Round Bye"
             elif is_div:
                 tag, label = "Y", "Clinched Division Title"
             elif is_wc:
-                tag, label = "X", "Clinched Playoff Berth"
+                tag, label = "X", "Clinched Wild Card Berth"
+            elif is_first_pick:
+                tag, label = "1P", "Clinched #1 Draft Pick"
             else:
                 tag, label = "E", "Eliminated from Playoffs"
             status[tid] = {
                 "tag": tag,
                 "label": label,
+                "clinched_one_seed": is_one_seed,
                 "clinched_bye": is_bye,
                 "clinched_div": is_div,
-                "clinched_playoffs": is_div or is_wc,
                 "clinched_wc": is_wc,
+                "clinched_playoffs": is_playoffs,
+                "clinched_first_pick": is_first_pick,
+                "clinched_points_title": is_pts,
+                "can_win_one_seed": is_one_seed,
+                "can_win_bye": is_bye,
                 "can_win_div": is_div,
+                "can_win_wc": is_wc,
+                "eliminated_playoffs": not is_playoffs,
+                "can_get_first_pick": is_first_pick,
+                "can_win_points_title": is_pts,
                 "is_points_title": is_pts,
             }
         return status
 
-    # Pass 1: Compute clinched_div for all teams first (needed for airtight Wild Card lock checks)
+    # Pass 1: Compute clinched_div, clinched_one_seed, and clinched_bye for all teams first
     clinched_div_map = {}
-    for tid in team_ids:
-        my_div = div_map[tid]
-        own_rivals = [t for t in div_teams_map[my_div] if t != tid]
-        clinched_div_map[tid] = not any(can_subset_all_reach(tid, [r]) for r in own_rivals)
-
-    # Pass 2: Compute Bye, Playoff Berth, Wild Card Lock, and Elimination
+    clinched_one_seed_map = {}
+    clinched_bye_map = {}
     for tid in team_ids:
         my_div = div_map[tid]
         own_rivals = [t for t in div_teams_map[my_div] if t != tid]
         other_divs = [d for d in all_divs if d != my_div]
 
-        clinched_div = clinched_div_map[tid]
+        c_div = not any(can_subset_all_reach(tid, [r]) for r in own_rivals)
+        clinched_div_map[tid] = c_div
 
-        # Clinched First-Round Bye [Z]
-        clinched_bye = False
-        if clinched_div and len(other_divs) == 2:
+        # Clinched #1 Overall Seed [*]: clinched own division AND no team in any other division can reach tid's floor
+        c_one_seed = False
+        if c_div:
+            c_one_seed = not any(
+                can_subset_all_reach(tid, [o])
+                for od in other_divs
+                for o in div_teams_map[od]
+            )
+        clinched_one_seed_map[tid] = c_one_seed
+
+        # Clinched First-Round Bye [Z]: clinched own division AND no pair from the two other divisions can both catch tid
+        c_bye = c_one_seed
+        if c_div and not c_bye and len(other_divs) == 2:
             pair_can_catch = False
             for d1_t in div_teams_map[other_divs[0]]:
                 for d2_t in div_teams_map[other_divs[1]]:
@@ -287,7 +355,19 @@ def compute_clinch_status(
                         break
                 if pair_can_catch:
                     break
-            clinched_bye = not pair_can_catch
+            c_bye = not pair_can_catch
+        clinched_bye_map[tid] = c_bye
+
+    # Pass 2: Compute Playoffs, Wild Card, #1 Draft Pick, Contention, and Elimination
+    for tid in team_ids:
+        my_div = div_map[tid]
+        own_rivals = [t for t in div_teams_map[my_div] if t != tid]
+        other_divs = [d for d in all_divs if d != my_div]
+        other_teams = [t for t in team_ids if t != tid]
+
+        clinched_div = clinched_div_map[tid]
+        clinched_one_seed = clinched_one_seed_map[tid]
+        clinched_bye = clinched_bye_map[tid]
 
         # Clinched Playoffs [X]: either clinched division OR no valid scenario allows
         # 1 own-division winner + 3 non-division-winner Wild Cards (requiring a division winner
@@ -295,7 +375,7 @@ def compute_clinch_status(
         clinched_playoffs = clinched_div
         if not clinched_playoffs:
             can_miss_playoffs = False
-            reachable = [t for t in team_ids if t != tid and can_subset_all_reach(tid, [t])]
+            reachable = [t for t in other_teams if can_subset_all_reach(tid, [t])]
             reachable_by_div = {d: [t for t in div_teams_map[d] if t in reachable] for d in all_divs}
             reachable_own = reachable_by_div[my_div]
 
@@ -354,22 +434,7 @@ def compute_clinch_status(
 
         # Strict division-elimination check (never false-negatives on 3-way circular H2H ties)
         rival_clinched_div = any(clinched_div_map[r] for r in own_rivals)
-        can_win_div_strict = not rival_clinched_div
-        if can_win_div_strict:
-            for r in own_rivals:
-                if wins_map[r] > max_tid_wins:
-                    can_win_div_strict = False
-                    break
-        if can_win_div_strict:
-            for r_len in range(2, len(own_rivals) + 1):
-                for comb in combinations(own_rivals, r_len):
-                    if all(max_tid_wins >= wins_map[x] for x in comb):
-                        max_allowed = sum(max_tid_wins - wins_map[x] for x in comb)
-                        if min_group_wins_guaranteed(comb) > max_allowed:
-                            can_win_div_strict = False
-                            break
-                if not can_win_div_strict:
-                    break
+        can_win_div_strict = (not rival_clinched_div) and (not div_guaranteed_above(own_rivals, max_tid_wins))
 
         # Standard division check (includes 1-on-1 H2H check for [E] tag display)
         can_win_div = can_win_div_strict
@@ -379,30 +444,83 @@ def compute_clinch_status(
                     can_win_div = False
                     break
 
-        # Wild Card elimination check
-        can_win_wc = True
-        non_leaders_above = 0
-        for d, d_teams in div_teams_map.items():
-            rivals_in_d = [t for t in d_teams if t != tid]
-            above_in_d = [
-                t for t in rivals_in_d
-                if wins_map[t] > max_tid_wins
-                or (wins_map[t] == max_tid_wins and past_h2h[t][tid] > past_h2h[tid][t] + rem_h2h[tid][t])
-            ]
-            non_leaders_above += max(0, len(above_in_d) - 1)
-        if non_leaders_above >= 3:
+        # #1 Seed & Bye contention checks
+        other_divs_guaranteed_above = sum(
+            1 for od in other_divs if div_guaranteed_above(div_teams_map[od], max_tid_wins)
+        )
+        other_clinched_one_seed = any(clinched_one_seed_map[o] for o in other_teams)
+        other_clinched_bye_cnt = sum(1 for o in other_teams if clinched_bye_map[o])
+
+        can_win_one_seed = (
+            clinched_one_seed
+            or (can_win_div and (not other_clinched_one_seed) and other_divs_guaranteed_above == 0)
+        )
+        can_win_bye = (
+            clinched_bye
+            or (can_win_div and other_clinched_bye_cnt < 2 and other_divs_guaranteed_above < 2)
+        )
+
+        # Wild Card elimination check (a division champion cannot occupy a Wild Card slot)
+        if clinched_div:
             can_win_wc = False
+        else:
+            can_win_wc = True
+            non_leaders_above = 0
+            for d, d_teams in div_teams_map.items():
+                rivals_in_d = [t for t in d_teams if t != tid]
+                above_in_d = [
+                    t for t in rivals_in_d
+                    if wins_map[t] > max_tid_wins
+                    or (wins_map[t] == max_tid_wins and past_h2h[t][tid] > past_h2h[tid][t] + rem_h2h[tid][t])
+                ]
+                non_leaders_above += max(0, len(above_in_d) - 1)
+            if non_leaders_above >= 3:
+                can_win_wc = False
 
         # Mathematically locked into a Wild Card spot (cannot miss playoffs AND cannot win division)
         clinched_wc = clinched_playoffs and (not clinched_div) and (not can_win_div_strict)
+        eliminated_playoffs = (not can_win_div) and (not can_win_wc)
 
-        if clinched_bye:
+        # #1 Overall Draft Pick (Worst Overall Record) clinch & contention checks
+        at_or_below_max = [o for o in other_teams if wins_map[o] <= max_tid_wins]
+        if not at_or_below_max:
+            clinched_first_pick = True
+        elif len(at_or_below_max) == 1:
+            sole = at_or_below_max[0]
+            clinched_first_pick = (
+                wins_map[sole] == max_tid_wins
+                and past_h2h[sole][tid] > past_h2h[tid][sole] + rem_h2h[tid][sole]
+            )
+        else:
+            clinched_first_pick = False
+
+        # Can still finish last overall if every other team can simultaneously reach tid's win floor
+        can_get_first_pick = can_subset_all_reach(tid, other_teams)
+        if can_get_first_pick:
+            at_floor_only = [
+                o for o in other_teams
+                if wins_map[o] <= wins_map[tid] and wins_map[o] + 2 * w_rem == wins_map[tid]
+            ]
+            if len(at_floor_only) == 1 and all(
+                wins_map[o] > wins_map[tid] for o in other_teams if o != at_floor_only[0]
+            ):
+                sole = at_floor_only[0]
+                if past_h2h[tid][sole] > past_h2h[sole][tid] + rem_h2h[tid][sole]:
+                    can_get_first_pick = False
+
+        if clinched_one_seed:
+            tag, label = "*", "Clinched #1 Overall Seed"
+        elif clinched_bye:
             tag, label = "Z", "Clinched First-Round Bye"
         elif clinched_div:
             tag, label = "Y", "Clinched Division Title"
+        elif clinched_wc:
+            tag, label = "X", "Clinched Wild Card Berth"
         elif clinched_playoffs:
             tag, label = "X", "Clinched Playoff Berth"
-        elif not can_win_div and not can_win_wc:
+        elif clinched_first_pick:
+            tag, label = "1P", "Clinched #1 Draft Pick"
+        elif eliminated_playoffs:
             tag, label = "E", "Eliminated from Playoffs"
         else:
             tag, label = "", ""
@@ -410,11 +528,20 @@ def compute_clinch_status(
         status[tid] = {
             "tag": tag,
             "label": label,
+            "clinched_one_seed": clinched_one_seed,
             "clinched_bye": clinched_bye,
             "clinched_div": clinched_div,
-            "clinched_playoffs": clinched_playoffs,
             "clinched_wc": clinched_wc,
+            "clinched_playoffs": clinched_playoffs,
+            "clinched_first_pick": clinched_first_pick,
+            "clinched_points_title": False,
+            "can_win_one_seed": can_win_one_seed,
+            "can_win_bye": can_win_bye,
             "can_win_div": can_win_div,
+            "can_win_wc": can_win_wc,
+            "eliminated_playoffs": eliminated_playoffs,
+            "can_get_first_pick": can_get_first_pick,
+            "can_win_points_title": True,
             "is_points_title": False,
         }
 

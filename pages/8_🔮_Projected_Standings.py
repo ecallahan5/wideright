@@ -113,6 +113,12 @@ st.markdown("""
         vertical-align: middle;
         letter-spacing: 0.4px;
     }
+    .clinch-star {
+        background: linear-gradient(135deg, rgba(255, 215, 0, 0.34), rgba(255, 160, 0, 0.24));
+        color: #ffca28;
+        border: 1px solid rgba(255, 193, 7, 0.85);
+        box-shadow: 0 0 8px rgba(255, 193, 7, 0.28);
+    }
     .clinch-z {
         background: rgba(255, 215, 0, 0.22);
         color: #ffd54f;
@@ -127,6 +133,11 @@ st.markdown("""
         background: rgba(76, 175, 80, 0.22);
         color: #81c784;
         border: 1px solid rgba(76, 175, 80, 0.55);
+    }
+    .clinch-1p {
+        background: rgba(233, 30, 99, 0.22);
+        color: #f48fb1;
+        border: 1px solid rgba(233, 30, 99, 0.6);
     }
     .clinch-e {
         background: rgba(244, 67, 54, 0.18);
@@ -414,7 +425,7 @@ def enrich_standings_data(sim_data, model_df, sched_df, selected_wk, available_w
     else:
         df["rem_sos_rank"] = 0
 
-    # --- 4. Mathematical Clinch & Elimination Tags ([Z], [Y], [X], [E]) ---
+    # --- 4. Mathematical Clinch & Elimination Tags ([*], [Z], [Y], [X], [1P], [E]) ---
     clinch_status = standings_utils.compute_clinch_status(
         team_ids=team_ids,
         div_map=div_map,
@@ -430,6 +441,17 @@ def enrich_standings_data(sim_data, model_df, sched_df, selected_wk, available_w
 
     df["clinch_tag"] = df["franchise_id"].map(clinch_tags)
     df["clinch_label"] = df["franchise_id"].map(clinch_labels)
+    for flag_col in (
+        "clinched_one_seed",
+        "clinched_bye",
+        "clinched_div",
+        "clinched_wc",
+        "clinched_playoffs",
+        "clinched_first_pick",
+        "clinched_points_title",
+        "eliminated_playoffs",
+    ):
+        df[flag_col] = df["franchise_id"].map({tid: clinch_status[tid][flag_col] for tid in team_ids})
     df["franchise_display"] = df.apply(
         lambda r: f"{r['franchise_name']} [{r['clinch_tag']}]" if r["clinch_tag"] else r["franchise_name"],
         axis=1
@@ -439,10 +461,17 @@ def enrich_standings_data(sim_data, model_df, sched_df, selected_wk, available_w
 
 
 def format_clinch_badge_html(tag, label=""):
-    """Returns styled HTML badge for a clinch/elimination tag ([Z], [Y], [X], [E])."""
+    """Returns styled HTML badge for a clinch/elimination tag ([*], [Z], [Y], [X], [1P], [E])."""
     if not tag:
         return ""
-    cls_map = {"Z": "clinch-z", "Y": "clinch-y", "X": "clinch-x", "E": "clinch-e"}
+    cls_map = {
+        "*": "clinch-star",
+        "Z": "clinch-z",
+        "Y": "clinch-y",
+        "X": "clinch-x",
+        "1P": "clinch-1p",
+        "E": "clinch-e",
+    }
     cls = cls_map.get(tag, "clinch-x")
     title_attr = f' title="{label}"' if label else ""
     return f'<span class="clinch-tag {cls}"{title_attr}>[{tag}]</span>'
@@ -500,10 +529,12 @@ bubble_cutoff = sim_data.iloc[5]["proj_wins"] # 6th seed
 
 k1, k2, k3, k4 = st.columns(4)
 with k1:
+    one_seed_lbl = "Clinched #1 Seed" if bool(one_seed_fav.get("clinched_one_seed")) else "Projected #1 Seed"
+    one_seed_val = "CLINCHED" if bool(one_seed_fav.get("clinched_one_seed")) else f"{one_seed_fav['one_seed']*100:.1f}%"
     st.markdown(f"""
     <div class="metric-card">
-        <div class="metric-lbl">Projected #1 Seed</div>
-        <div class="metric-val" style="color: #4CAF50; font-size: 1.8rem;">{one_seed_fav['one_seed']*100:.1f}%</div>
+        <div class="metric-lbl">{one_seed_lbl}</div>
+        <div class="metric-val" style="color: #4CAF50; font-size: 1.8rem;">{one_seed_val}</div>
         <div class="metric-sub">{one_seed_fav['franchise_display']} ({one_seed_fav['proj_wins']:.1f} Proj W)</div>
     </div>
     """, unsafe_allow_html=True)
@@ -527,11 +558,15 @@ with k3:
     """, unsafe_allow_html=True)
 
 with k4:
+    fp_clinched = bool(first_pick_fav.get("clinched_first_pick"))
+    fp_lbl = "Clinched #1 Draft Pick" if fp_clinched else "#1 Draft Pick Odds"
+    fp_val = "CLINCHED" if fp_clinched else f"{first_pick_fav['first_pick']*100:.1f}%"
+    fp_sub = f"{first_pick_fav['franchise_display']} (Locked into Pick 1.01)" if fp_clinched else f"{first_pick_fav['franchise_display']} (Favored for Pick 1.01)"
     st.markdown(f"""
     <div class="metric-card">
-        <div class="metric-lbl">#1 Draft Pick Odds</div>
-        <div class="metric-val" style="color: #e91e63; font-size: 1.8rem;">{first_pick_fav['first_pick']*100:.1f}%</div>
-        <div class="metric-sub">{first_pick_fav['franchise_display']} (Favored for Pick 1.01)</div>
+        <div class="metric-lbl">{fp_lbl}</div>
+        <div class="metric-val" style="color: #e91e63; font-size: 1.8rem;">{fp_val}</div>
+        <div class="metric-sub">{fp_sub}</div>
     </div>
     """, unsafe_allow_html=True)
 
@@ -695,12 +730,14 @@ for idx, div_name in enumerate(divisions):
 
 # Clinch & Elimination Legend Bar
 st.markdown("""
-<div style="display: flex; flex-wrap: wrap; gap: 16px; align-items: center; font-size: 0.8rem; opacity: 0.85; padding: 6px 12px; background: rgba(128,128,128,0.04); border-radius: 10px; border: 1px solid rgba(128,128,128,0.14);">
+<div style="display: flex; flex-wrap: wrap; gap: 14px; align-items: center; font-size: 0.8rem; opacity: 0.85; padding: 6px 12px; background: rgba(128,128,128,0.04); border-radius: 10px; border: 1px solid rgba(128,128,128,0.14);">
     <strong style="opacity: 0.9;">Official Clinch &amp; Elimination Key (Mathematical Guarantees):</strong>
+    <span><span class="clinch-tag clinch-star" style="margin-left: 0; margin-right: 4px;">[*]</span> Clinched #1 Overall Seed</span>
     <span><span class="clinch-tag clinch-z" style="margin-left: 0; margin-right: 4px;">[Z]</span> Clinched First-Round Bye (Top 2 Seed)</span>
     <span><span class="clinch-tag clinch-y" style="margin-left: 0; margin-right: 4px;">[Y]</span> Clinched Division Title</span>
     <span><span class="clinch-tag clinch-x" style="margin-left: 0; margin-right: 4px;">[X]</span> Clinched Playoff Berth (Top 6 Seed)</span>
     <span><span class="clinch-tag clinch-e" style="margin-left: 0; margin-right: 4px;">[E]</span> Eliminated from Playoffs</span>
+    <span><span class="clinch-tag clinch-1p" style="margin-left: 0; margin-right: 4px;">[1P]</span> Clinched #1 Draft Pick</span>
     <span style="opacity: 0.7;">&bull; <em>SoS #1 = Toughest Remaining Schedule, #12 = Easiest</em></span>
 </div>
 """, unsafe_allow_html=True)
@@ -985,11 +1022,31 @@ if selected_team:
         else:
             sos_clause = ""
 
-        if team_data["clinch_tag"] in ("Z", "Y", "X"):
-            status_text = f"🏆 <strong>[{team_data['clinch_tag']}] {team_data['clinch_label']}:</strong> {team_data['franchise_name']} has mathematically locked in a postseason spot ({playoff_pct:.1f}%){sos_clause}. Primary focus is securing a first-round bye ({team_data['bye']*100:.1f}%) and the #1 seed ({team_data['one_seed']*100:.1f}%)."
+        if bool(team_data.get("clinched_one_seed")):
+            status_text = f"👑 <strong>[*] Clinched #1 Overall Seed:</strong> {team_data['franchise_name']} has mathematically locked up the #1 overall seed, the {team_data['division']} Division crown, and a first-round playoff bye{sos_clause}."
+            status_color = "rgba(255, 193, 7, 0.16)"
+            status_border = "#FFC107"
+        elif bool(team_data.get("clinched_bye")):
+            status_text = f"🏆 <strong>[Z] Clinched First-Round Bye:</strong> {team_data['franchise_name']} has mathematically locked up a Top-2 seed and first-round playoff bye{sos_clause}. Still competing for the #1 overall seed ({team_data['one_seed']*100:.1f}%)."
             status_color = "rgba(76, 175, 80, 0.15)"
             status_border = "#4CAF50"
-        elif team_data["clinch_tag"] == "E":
+        elif bool(team_data.get("clinched_div")):
+            status_text = f"🏆 <strong>[Y] Clinched Division Title:</strong> {team_data['franchise_name']} has mathematically clinched the {team_data['division']} Division crown{sos_clause}. Primary focus is securing a first-round bye ({team_data['bye']*100:.1f}%) and the #1 seed ({team_data['one_seed']*100:.1f}%)."
+            status_color = "rgba(76, 175, 80, 0.15)"
+            status_border = "#4CAF50"
+        elif bool(team_data.get("clinched_wc")):
+            status_text = f"🏆 <strong>[X] Clinched Wild Card Berth:</strong> {team_data['franchise_name']} has mathematically locked into a Wild Card playoff spot ({playoff_pct:.1f}%){sos_clause}."
+            status_color = "rgba(76, 175, 80, 0.15)"
+            status_border = "#4CAF50"
+        elif bool(team_data.get("clinched_playoffs")):
+            status_text = f"🏆 <strong>[X] Clinched Playoff Berth:</strong> {team_data['franchise_name']} has mathematically locked in a postseason spot ({playoff_pct:.1f}%){sos_clause}. Still contending for the {team_data['division']} Division crown ({team_data['win_division']*100:.1f}%) and a first-round bye ({team_data['bye']*100:.1f}%)."
+            status_color = "rgba(76, 175, 80, 0.15)"
+            status_border = "#4CAF50"
+        elif bool(team_data.get("clinched_first_pick")):
+            status_text = f"🎯 <strong>[1P] Clinched #1 Draft Pick:</strong> {team_data['franchise_name']} is mathematically eliminated from the playoffs{sos_clause} and has locked up the #1 overall pick in the next rookie draft."
+            status_color = "rgba(233, 30, 99, 0.15)"
+            status_border = "#e91e63"
+        elif bool(team_data.get("eliminated_playoffs")):
             status_text = f"❌ <strong>[E] Mathematically Eliminated:</strong> {team_data['franchise_name']} is mathematically eliminated from the postseason{sos_clause} and holds a {team_data['first_pick']*100:.1f}% chance at the #1 overall rookie draft pick."
             status_color = "rgba(233, 30, 99, 0.15)"
             status_border = "#e91e63"
